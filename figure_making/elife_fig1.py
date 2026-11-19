@@ -357,7 +357,7 @@ def fige_hazard_from_reward_by_block(reward_df, min_at_risk=5, axes=None):
     return out
 
 
-def figf_hazard_from_reward_by_entry_time(reward_df, bins=(0, 3, 6, 9, 12), min_at_risk=5, legend_x_right=20,
+def figf_hazard_from_reward_by_entry_time(reward_df, bins=(0, 3, 6, 9, 12), min_at_risk=5, legend_gap=0.6,
                                           axes=None):
     df = reward_df.copy()
     bin_labels = [f'{bins[i]}-{bins[i + 1]}' for i in range(len(bins) - 1)]
@@ -368,11 +368,18 @@ def figf_hazard_from_reward_by_entry_time(reward_df, bins=(0, 3, 6, 9, 12), min_
     ax = axes if axes is not None else out[1]
     ax.set_xlabel('Time from Reward (s)')
     ax.set_ylabel('')
-    # legend sits in the empty space to the right of the curves; latest reward times on top, as in the reference
+    # x-axis ends where the longest curve ends, so the curves span the whole axis
+    curve_end = max(np.nanmax(line.get_xdata()) for line in ax.get_lines() if len(line.get_xdata()))
+    ax.set_xlim(0, curve_end)
+    # legend just outside the panel's right edge, top-aligned with it, in space that main() reserves for it;
+    # the gap (legend_gap, in font-size units) is kept much smaller than the gaps between panels so the legend
+    # reads as part of F. Latest reward times on top, as in the reference.
     handles, labels = ax.get_legend_handles_labels()
-    legend_right_of_curves(ax, vertical='upper', x_right=legend_x_right, handles=handles[::-1], labels=labels[::-1],
-                           title='Reward Time\nfrom Entry (s)', title_fontsize='small', fontsize='medium',
-                           frameon=True, edgecolor='lightgrey', fancybox=False)
+    legend = ax.legend(handles[::-1], labels[::-1], title='Reward Time\nfrom Entry (s)', title_fontsize='small',
+                       fontsize='medium', frameon=True, edgecolor='lightgrey', fancybox=False,
+                       loc='upper left', bbox_to_anchor=(1.0, 1.0), borderaxespad=legend_gap)
+    legend.get_title().set_multialignment('center')
+    ax._outside_legend = legend
     return out
 
 
@@ -576,32 +583,60 @@ def setup_axes_v2():
     return axes, time_scaled_rows
 
 
-def match_time_scale(row_axes):
+def match_time_scale(row_axes, row_right=None, by='xlim'):
     """
-    Resize the panels of one figure row so their widths are proportional to their x ranges
-    (same seconds per inch), keeping the row's outer edges and the gaps between panels.
+    Resize the panels of one figure row, keeping its left edge and the gaps between panels.
+    by='xlim': widths proportional to the x ranges (same seconds per inch); by='width': keep the
+    current width ratios. row_right: where the last panel should end (figure fraction); defaults to
+    where it ends now. Use it to leave room for something to the right of the row, such as a legend.
     """
     pos = [ax.get_position() for ax in row_axes]
     gaps = [pos[i + 1].x0 - pos[i].x1 for i in range(len(pos) - 1)]
-    spans = [np.diff(ax.get_xlim())[0] for ax in row_axes]
-    unit = (pos[-1].x1 - pos[0].x0 - sum(gaps)) / sum(spans)  # figure fraction per second
+    if by == 'xlim':
+        spans = [np.diff(ax.get_xlim())[0] for ax in row_axes]
+    else:
+        spans = [p.width for p in pos]
+    if row_right is None:
+        row_right = pos[-1].x1
+    unit = (row_right - pos[0].x0 - sum(gaps)) / sum(spans)  # figure fraction per unit of span
     x0 = pos[0].x0
     for ax, p, span, gap in zip(row_axes, pos, spans, gaps + [0]):
         ax.set_position([x0, p.y0, span * unit, p.height])
         x0 += span * unit + gap
 
 
+def outside_legend_right(row_axes):
+    """
+    Where a row has to end (figure fraction) so that a legend placed just outside its last panel
+    (ax._outside_legend, see figf) fits inside the figure. None if the row has no such legend.
+    """
+    last = row_axes[-1]
+    legend = getattr(last, '_outside_legend', None)
+    if legend is None:
+        return None
+    fig = last.figure
+    renderer = fig.canvas.get_renderer()
+    fig_width_px = fig.get_window_extent(renderer).width
+    gap_px = legend.borderaxespad * legend.prop.get_size_in_points() * fig.dpi / 72
+    legend_px = legend.get_window_extent(renderer).width
+    right_edge = fig.subplotpars.right
+    return right_edge - (legend_px + gap_px) / fig_width_px
+
+
 def apply_time_scale(time_scaled_rows, sync_pairs=(), n_iter=4):
     """
     Iterate: rescale panel widths -> re-place legends that sit right of the curves (their
     width in axes units changed, so the x-axis may need extending) -> re-sync shared x-axes.
-    Stops once the x limits no longer change.
+    Stops once the x limits no longer change. A row whose last panel has an outside legend is
+    narrowed so the legend fits to its right.
     """
     fig = time_scaled_rows[0][0].figure
+    fig.canvas.draw()
+    row_rights = [outside_legend_right(row) for row in time_scaled_rows]
     for _ in range(n_iter):
         before = [ax.get_xlim() for row in time_scaled_rows for ax in row]
-        for row in time_scaled_rows:
-            match_time_scale(row)
+        for row, row_right in zip(time_scaled_rows, row_rights):
+            match_time_scale(row, row_right=row_right)
         fig.canvas.draw()  # update the renderer with the new axes sizes
         for row in time_scaled_rows:
             for ax in row:
@@ -612,8 +647,8 @@ def apply_time_scale(time_scaled_rows, sync_pairs=(), n_iter=4):
             follower.set_xlim(leader.get_xlim())
         if before == [ax.get_xlim() for row in time_scaled_rows for ax in row]:
             break
-    for row in time_scaled_rows:
-        match_time_scale(row)
+    for row, row_right in zip(time_scaled_rows, row_rights):
+        match_time_scale(row, row_right=row_right)
 
 
 def main(recompute=False, save_fig=False, layout='v2'):
@@ -655,6 +690,9 @@ def main(recompute=False, save_fig=False, layout='v2'):
     if time_scaled_rows is None:
         # v1: F's x-axis may have been widened to fit its legend, so E follows it
         axes[4].set_xlim(axes[5].get_xlim())
+        axes[5].figure.canvas.draw()
+        row_3 = [axes[3], axes[4], axes[5]]
+        match_time_scale(row_3, row_right=outside_legend_right(row_3), by='width')
     else:
         # v2: equal seconds per inch within rows 2 and 3, which already makes E and F comparable,
         # so E keeps its own x range instead of inheriting the space F needs for its legend

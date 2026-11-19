@@ -8,10 +8,23 @@ import seaborn as sns
 import matplotlib.gridspec as gridspec
 from matplotlib.transforms import ScaledTranslation
 import matplotlib.image as mpimg
+from matplotlib.path import Path
+from matplotlib.patches import Rectangle, FancyBboxPatch, FancyArrowPatch
 
 import config
 import quality_control as qc
 from data_loader import load_session_dataframe, load_dataframes_for_animal_summary
+
+# --- text / line styles ---
+# STYLE_3COL: the original 12-in-wide 3-column layout (setup_axes_v3).
+# STYLE_FIG1: matches elife_fig1.py (9 in wide, matplotlib default 10-pt text, 'large' bold panel letters,
+#             1-pt data lines and medians), so Fig. 1 and Fig. 2 look the same when pasted at the same scale.
+STYLE_3COL = dict(trace_lw=1.5, ref_lw=1, zero_lw=0.8, scalebar_lw=2, trial_fs=9, scalebar_fs=7, time_fs=9,
+                  mean_lw=1.5, median_lw=2, box_lw=1, swarm_size=1.5, block_fs=9,
+                  schem_fs=7, schem_title_fs=9)
+STYLE_FIG1 = dict(trace_lw=1, ref_lw=1, zero_lw=0.8, scalebar_lw=1.5, trial_fs='medium', scalebar_fs='small',
+                  time_fs='medium', mean_lw=1, median_lw=1, box_lw=1, swarm_size=1.5, block_fs='small',
+                  schem_fs='small', schem_title_fs='medium')
 
 
 def get_custom_palette(trans_type):
@@ -191,9 +204,118 @@ def add_schematics(axes, schematic_lh_name, schematic_hl_name):
         ax.axis('off')
 
 
+# --- code-drawn block-reversal schematic (replaces the BioRender PNGs in panels A and C) ---
+SCHEMATIC_COLORS = dict(port='#F0CF80', port_edge='#444444', baseline='#444444', reward='#A8D8EA',
+                        drop_face='#C6E5F5', drop_edge='#2A8DB5', sun='#F5B51B', title='#7A3B1A',
+                        arrow_in='#5A7D2A', arrow_out='#7A3B1A', window='#C0392B')
+
+
+def _drop_marker():
+    """Water-drop marker (point up, round bottom), as a matplotlib Path in marker units."""
+    r = 0.5
+    # arc runs from the right shoulder, under the bottom, to the left shoulder
+    theta = np.linspace(np.deg2rad(30), np.deg2rad(-210), 40)
+    arc = np.column_stack([r * np.cos(theta), r * np.sin(theta) - 0.25])
+    verts = np.vstack([[0, 0.85], arc, [0, 0.85]])
+    codes = [Path.MOVETO] + [Path.LINETO] * (len(verts) - 2) + [Path.CLOSEPOLY]
+    return Path(verts, codes)
+
+
+def _sun_marker(n_rays=8):
+    """Sun marker: a disc plus triangular rays, as one compound Path."""
+    circle = Path.circle((0, 0), 0.5)
+    paths = [circle]
+    for k in range(n_rays):
+        a = 2 * np.pi * k / n_rays
+        tip = 0.95 * np.array([np.cos(a), np.sin(a)])
+        base_c = 0.62 * np.array([np.cos(a), np.sin(a)])
+        perp = 0.16 * np.array([-np.sin(a), np.cos(a)])
+        tri = np.array([base_c + perp, tip, base_c - perp, base_c + perp])
+        paths.append(Path(tri, [Path.MOVETO, Path.LINETO, Path.LINETO, Path.CLOSEPOLY]))
+    return Path.make_compound_path(*paths)
+
+
+def draw_block_reversal_schematic(ax, trans_type='LowToHigh', fontsize='small', title_fontsize='medium',
+                                  reward_times=None, window=(0.2, 2.4), window_color=None, icon_size=8.5, lw=1.0,
+                                  label_room=3.8):
+    """
+    Draws the context-port schematic for a block reversal (top row = block before the reversal,
+    bottom row = block after), in time units (s) on the x-axis:
+        tan boxes = context-port entry/exit, blue bars + drops = rewards, sun = last reward before leaving,
+        green / brown arrows = entering / leaving the port, red dotted box = analysis window shared by both rows.
+    trans_type: 'LowToHigh' or 'HighToLow'.
+    fontsize / title_fontsize: row labels / 'Context Port' title (any matplotlib font size).
+    reward_times: dict {'Low': [...], 'High': [...]} of reward times (s from entry).
+    window: (start, end) in s of the dotted box. window_color: its colour (default: SCHEMATIC_COLORS['window']).
+    icon_size: drop / sun marker size (pt). lw: line width of the baselines and box edges (pt).
+    label_room: space (s units) left of the entry box for the row labels; raise it if larger labels get clipped.
+    """
+    c = SCHEMATIC_COLORS
+    if reward_times is None:
+        reward_times = {'High': [1.25, 2.5, 3.75, 5.0], 'Low': [2.5, 5.0, 7.5, 10.0]}
+    rows = ['Low', 'High'] if trans_type == 'LowToHigh' else ['High', 'Low']
+
+    port_w, port_h = 0.95, 0.42  # entry/exit box size (s, row units)
+    bar_w, bar_h = 0.2, 0.42
+    exit_gap = 0.6  # s from the last reward to the exit box
+    row_y = {0: 1.35, 1: 0.0}  # baselines of the top / bottom rows
+    x_right = max(max(v) for v in reward_times.values()) + exit_gap + 0.5  # right edge of the drawing
+    drop_marker, sun_marker = _drop_marker(), _sun_marker()
+
+    for i, block in enumerate(rows):
+        y0 = row_y[i]
+        times = reward_times[block]
+        x_exit = times[-1] + exit_gap
+        x_end = min(x_exit + 0.5, x_right)
+
+        # entry and exit boxes
+        ax.add_patch(Rectangle((-port_w, y0), port_w, port_h, fc=c['port'], ec='none', zorder=1))
+        ax.plot([-port_w, -port_w], [y0, y0 + port_h], color=c['port_edge'], lw=lw, zorder=2)
+        ax.plot([0, 0], [y0, y0 + port_h], color=c['port_edge'], lw=lw, zorder=2)
+        ax.add_patch(Rectangle((x_exit, y0), x_end - x_exit, port_h, fc=c['port'], ec='none', zorder=1))
+        ax.plot([x_exit, x_exit], [y0, y0 + port_h], color=c['port_edge'], lw=lw, zorder=2)
+        # baseline
+        ax.plot([-port_w, x_end], [y0, y0], color=c['baseline'], lw=lw, solid_capstyle='butt', zorder=2)
+        # rewards: bar + drop above it; sun above the last one
+        for t in times:
+            ax.add_patch(Rectangle((t - bar_w / 2, y0), bar_w, bar_h, fc=c['reward'], ec='none', zorder=1))
+        ax.plot(times, [y0 + 0.62] * len(times), linestyle='none', marker=drop_marker, ms=icon_size,
+                mfc=c['drop_face'], mec=c['drop_edge'], mew=0.5, zorder=3)
+        ax.plot([times[-1]], [y0 + 0.98], linestyle='none', marker=sun_marker, ms=icon_size * 1.25,
+                mfc=c['sun'], mec='none', zorder=3)
+        # arrows: entering (green) and leaving (brown) the context port, leaving at the exit box
+        arrow_kw = dict(arrowstyle='-|>', mutation_scale=7, lw=lw, connectionstyle='arc3,rad=-0.5', zorder=3)
+        ax.add_patch(FancyArrowPatch((-port_w, y0 + port_h + 0.02), (-port_w / 2 - 0.05, y0 + port_h + 0.32),
+                                     color=c['arrow_in'], **arrow_kw))
+        ax.add_patch(FancyArrowPatch((-port_w / 2 + 0.05, y0 + port_h + 0.32), (0, y0 + port_h + 0.04),
+                                     color=c['arrow_out'], **arrow_kw))
+        ax.add_patch(FancyArrowPatch((x_exit, y0 + port_h + 0.02), (x_exit + 0.5, y0 + port_h + 0.3),
+                                     color=c['arrow_out'], **arrow_kw))
+        # row label
+        ax.text(-port_w - 0.55, y0 + port_h / 2, f'{block}\nReward Rate\nContext', ha='right', va='center',
+                fontsize=fontsize, linespacing=1.1)
+
+    # analysis window spanning both rows
+    y_lo, y_hi = row_y[1] - 0.25, row_y[0] + 0.88
+    ax.add_patch(FancyBboxPatch((window[0], y_lo), window[1] - window[0], y_hi - y_lo,
+                                boxstyle='round,pad=0,rounding_size=0.35', fill=False, ec=c['window'] if window_color is None else window_color,
+                                ls=(0, (1, 1)), lw=lw * 1.2, zorder=4, mutation_aspect=0.4))
+    ax.text(-port_w - label_room, row_y[0] + 1.0, 'Context Port', ha='left', va='bottom', color=c['title'],
+            fontsize=title_fontsize)
+
+    ax.set_xlim(-port_w - label_room, x_right + 0.05)
+    ax.set_ylim(y_lo - 0.08, row_y[0] + 1.45)
+    ax.axis('off')
+
+
 def vertical_traces_block_reversal_example(zscore, pi_events, trans_type='LowToHigh', axes_list=None, ylim=(-2.5, 4.0),
-                                           fs=40):
-    """Plots trial -2 to 3 in vertical subplots."""
+                                           fs=40, auc_window=(1.25, 2.5), auc_alpha=0.45, style=None):
+    """
+    Plots trial -1 to 3 in vertical subplots.
+    auc_window: (start, end) in s; the area between the mean trace and y = 0 in this window is shaded to
+                show what the DA integral in the population panels measures. Set to None to turn off.
+    """
+    st = STYLE_3COL if style is None else style
     rel_trial_labels = [-1, 0, 1, 2, 3]  # Updated range
     n_samples = int(2.5 * fs)
     branch = 'green_left'
@@ -230,18 +352,25 @@ def vertical_traces_block_reversal_example(zscore, pi_events, trans_type='LowToH
             block_val = rel_trial_blocks.get(rel, '0.4')
             color = low_color if block_val == '0.4' else high_color
 
-            ax.plot(time_axis, mean, color=color, lw=1.5)
+            ax.plot(time_axis, mean, color=color, lw=st['trace_lw'])
             ax.fill_between(time_axis, mean - sem, mean + sem, color=color, alpha=0.2)
 
+            # Shade the area between the mean trace and y = 0 over the integration window: this is the
+            # DA integral (AUC of z-score above/below 0) summarized per trial in panels e and f
+            if auc_window is not None:
+                t_auc = np.linspace(auc_window[0], auc_window[1], 200)
+                y_auc = np.interp(t_auc, time_axis, mean)
+                ax.fill_between(t_auc, y_auc, 0, color=color, alpha=auc_alpha, lw=0, zorder=0)
+
             # (3) Horizontal dashed line at y=0
-            ax.axhline(0, color='black', linestyle='--', alpha=0.3, lw=0.8)
+            ax.axhline(0, color='black', linestyle='--', alpha=0.3, lw=st['zero_lw'])
 
             # Reward Markers (Blue/Grey dashed)
             if block_val == '0.8':
-                for t in [1.25, 2.5]: ax.axvline(t, color='blue', linestyle='--', alpha=0.5, lw=1)
+                for t in [1.25, 2.5]: ax.axvline(t, color='blue', linestyle='--', alpha=0.5, lw=st['ref_lw'])
             else:
-                ax.axvline(1.25, color='grey', linestyle='--', alpha=0.5, lw=1)
-                ax.axvline(2.5, color='blue', linestyle='--', alpha=0.5, lw=1)
+                ax.axvline(1.25, color='grey', linestyle='--', alpha=0.5, lw=st['ref_lw'])
+                ax.axvline(2.5, color='blue', linestyle='--', alpha=0.5, lw=st['ref_lw'])
 
         # (1) Remove spines, ticks, and labels
         ax.set_ylim(ylim)
@@ -249,28 +378,31 @@ def vertical_traces_block_reversal_example(zscore, pi_events, trans_type='LowToH
         ax.axis('off')
 
         # Trial labels
-        ax.text(0.75, ylim[1] - 0.2, f"Trial {rel}", fontsize=9, fontweight='bold', va='top')
+        ax.text(0.75, ylim[1] - 0.2, f"Trial {rel}", fontsize=st['trial_fs'], fontweight='bold', va='top')
 
         # (4) Scale bars (Top-most subplot only)
         if i == 0:
             # 0.25s horizontal bar, 1 z-score vertical bar
             # Coordinates in data units
             bar_x, bar_y = 2.2, ylim[1]+0
-            ax.plot([bar_x, bar_x + 0.25], [bar_y-2, bar_y-2], color='black', lw=2)  # 0.25s
-            ax.plot([bar_x, bar_x], [bar_y, bar_y-2], color='black', lw=2)  # 1 z-score
-            ax.text(bar_x + 0.12, bar_y -3.1, "0.25 s", ha='center', fontsize=7)
-            ax.text(bar_x - 0.01, bar_y - 0.9, "2 z-score", va='center', ha='right', fontsize=7, rotation=90)
+            ax.plot([bar_x, bar_x + 0.25], [bar_y-2, bar_y-2], color='black', lw=st['scalebar_lw'])  # 0.25s
+            ax.plot([bar_x, bar_x], [bar_y, bar_y-2], color='black', lw=st['scalebar_lw'])  # 1 z-score
+            ax.text(bar_x + 0.12, bar_y - 2.15, "0.25 s", ha='center', va='top', fontsize=st['scalebar_fs'])
+            ax.text(bar_x - 0.01, bar_y - 0.9, "2 z-score", va='center', ha='right', fontsize=st['scalebar_fs'], rotation=90)
 
         # Bottom-most subplot: Add the reward timing labels
         if i == 4:
-            ax.text(1.25, ylim[0] - 0.75, '1.25 s', ha='center', fontsize=9)
-            ax.text(2.5, ylim[0] - 0.75, '2.5 s', ha='center', fontsize=9)
+            # placed a fixed distance (in points) below the axes, so it does not depend on the panel height
+            for t_lab in [1.25, 2.5]:
+                ax.annotate(f'{t_lab:g} s', xy=(t_lab, 0), xycoords=('data', 'axes fraction'),
+                            xytext=(0, -2), textcoords='offset points', ha='center', va='top', fontsize=st['time_fs'])
 
 
-def block_reversal_population_summary(df, transition_type='LowToHigh', axes=None):
+def block_reversal_population_summary(df, transition_type='LowToHigh', axes=None, style=None):
     """
     Plots a population summary of DA integrals across block reversals.
     """
+    st = STYLE_3COL if style is None else style
     target_col = '1.25 sec'
     df = df.copy()
 
@@ -334,14 +466,14 @@ def block_reversal_population_summary(df, transition_type='LowToHigh', axes=None
 
     # Grey Boxplot for Median and IQR
     sns.boxplot(data=session_summary, x='rel_trial', y=target_col,
-                showfliers=False, width=0.8, color='lightgrey', notch=True, linewidth=1,
-                boxprops=dict(alpha=0.4), medianprops={'linewidth': 2, 'color': 'black'}, ax=axes)
+                showfliers=False, width=0.8, color='lightgrey', notch=True, linewidth=st['box_lw'],
+                boxprops=dict(alpha=0.4), medianprops={'linewidth': st['median_lw'], 'color': 'black'}, ax=axes)
 
     # Swarmplot colored by Animal
     animal_order = ['SZ036', 'SZ037', 'SZ038', 'SZ039', 'SZ042', 'SZ043', 'RK007', 'RK008']
     sns.swarmplot(data=session_summary, x='rel_trial', y=target_col,
                   hue='animal', hue_order=[a for a in animal_order if a in session_summary['animal'].unique()],
-                  size=1.5, dodge=True, linewidth=0.5, edgecolor='face', legend=False, ax=axes)
+                  size=st['swarm_size'], dodge=True, linewidth=0.5, edgecolor='face', legend=False, ax=axes)
     fill_alpha = 0.5
     for collection in axes.collections:
         face_colors = collection.get_facecolors()
@@ -355,7 +487,7 @@ def block_reversal_population_summary(df, transition_type='LowToHigh', axes=None
     else:
         line_color = 'navy'
     axes.plot(np.arange(len(grand_avg)), grand_avg.values,
-              color=line_color, marker='o', lw=1.5, alpha=0.8, label='Population Mean', zorder=100)
+              color=line_color, marker='o', lw=st['mean_lw'], alpha=0.8, label='Population Mean', zorder=100)
 
     # Visual Guide Formatting
     if transition_type == 'LowToHigh':
@@ -377,12 +509,13 @@ def block_reversal_population_summary(df, transition_type='LowToHigh', axes=None
         return fig, axes
 
 
-def add_block_indicators(ax, transition_type):
+def add_block_indicators(ax, transition_type, style=None):
     """
     Adds horizontal block bars at the top of the population plots.
     - LowToHigh: Low color on left, High color on right.
     - HighToLow: High color on left, Low color on right.
     """
+    st = STYLE_3COL if style is None else style
     palette = sns.color_palette('Set2')
     low_color, high_color = palette[0], palette[1]
 
@@ -415,9 +548,9 @@ def add_block_indicators(ax, transition_type):
     # Using transform=ax.get_xaxis_transform() allows us to use data-x and axes-y coordinates
     text_y = 0.97  # Vertical center of the 0.95-1.0 span
     ax.text(0.5, text_y, left_label, transform=ax.get_xaxis_transform(),
-            ha='center', va='center', fontweight='bold', color='white', fontsize=9)
+            ha='center', va='center', fontweight='bold', color='white', fontsize=st['block_fs'])
     ax.text(4.5, text_y, right_label, transform=ax.get_xaxis_transform(),
-            ha='center', va='center', fontweight='bold', color='white', fontsize=9)
+            ha='center', va='center', fontweight='bold', color='white', fontsize=st['block_fs'])
 
 
 def setup_axes():
@@ -542,9 +675,9 @@ def setup_axes_v3():
 
     # 4. Lettering a-f
     letter_mapping = [
-        (axes['schematic_lh'], 'a'), (axes['trace_lh'][0], 'b'),
-        (axes['schematic_hl'], 'c'), (axes['trace_hl'][0], 'd'),
-        (axes['pop_lh'], 'e'), (axes['pop_hl'], 'f')
+        (axes['schematic_lh'], 'A'), (axes['trace_lh'][0], 'B'),
+        (axes['schematic_hl'], 'C'), (axes['trace_hl'][0], 'D'),
+        (axes['pop_lh'], 'E'), (axes['pop_hl'], 'F')
     ]
 
     for ax, let in letter_mapping:
@@ -554,11 +687,95 @@ def setup_axes_v3():
 
     return fig, axes
 
-def main():
-    fig, axes = setup_axes_v3()
+
+def setup_axes_2col(fig_width=9, schematic_aspect=1.98):
+    """
+    Two-column layout, same width as elife_fig1 (9 in):
+        left column  : A schematic (low -> high), B trace stack, E population summary (low -> high)
+        right column : C schematic (high -> low), D trace stack, F population summary (high -> low)
+    All panels in a column share the same left and right edges. Sizes are set in inches (rows below), and the
+    figure height is their sum, so text and lines keep their physical size (pt) whatever the layout.
+    schematic_aspect: width / height of the cropped schematic PNGs (~1.98); the schematic row is made just tall
+                      enough for the image to fill the full column width.
+    Returns (fig, axes) with the same keys as setup_axes_v3.
+    """
+    # --- horizontal (in) ---
+    left, col_gap, right = 0.75, 0.85, 0.15  # left / col_gap leave room for E's / F's y-axis label and ticks
+    col_w = (fig_width - left - col_gap - right) / 2
+    col_x0 = [left, left + col_w + col_gap]
+
+    # --- vertical (in), top to bottom ---
+    top = 0.30  # room for the A/C letters
+    schem_h = col_w / schematic_aspect
+    gap_schem_trace = 0.35  # room for the B/D letters
+    trace_h, trace_sep, trace_gap_after_first = 0.62, 0.06, 0.25  # Trial -1, gap, Trials 0-3
+    below_trace = 0.75  # reward-time labels + 'Time since Entering Context Port (s)'
+    gap_trace_pop = 0.25  # room for the E/F letters
+    pop_h = 2.6
+    bottom = 0.55  # x tick labels + x-axis label
+    stack_h = 5 * trace_h + trace_gap_after_first + 3 * trace_sep
+    fig_height = top + schem_h + gap_schem_trace + stack_h + below_trace + gap_trace_pop + pop_h + bottom
+
+    fig = plt.figure(figsize=(fig_width, fig_height), dpi=300)
+
+    def _add(x0, y_top, w, h):
+        """Adds an axes from inch coordinates measured from the top-left corner of the figure."""
+        return fig.add_axes([x0 / fig_width, 1 - (y_top + h) / fig_height, w / fig_width, h / fig_height])
+
+    axes = {}
+    for prefix, x0 in zip(['lh', 'hl'], col_x0):
+        y = top
+        ax_sch = _add(x0, y, col_w, schem_h)
+        ax_sch.axis('off')
+        axes[f'schematic_{prefix}'] = ax_sch
+        y += schem_h + gap_schem_trace
+
+        trace_list = []
+        for i in range(5):
+            ax = _add(x0, y, col_w, trace_h)
+            ax.axis('off')
+            trace_list.append(ax)
+            y += trace_h + (trace_gap_after_first if i == 0 else trace_sep)
+        axes[f'trace_{prefix}'] = trace_list
+        y += -trace_sep + below_trace + gap_trace_pop
+
+        axes[f'pop_{prefix}'] = _add(x0, y, col_w, pop_h)
+
+    # lettering: same size / offset as elife_fig1
+    letter_mapping = [
+        (axes['schematic_lh'], 'A'), (axes['trace_lh'][0], 'B'), (axes['pop_lh'], 'E'),
+        (axes['schematic_hl'], 'C'), (axes['trace_hl'][0], 'D'), (axes['pop_hl'], 'F'),
+    ]
+    for ax, let in letter_mapping:
+        ax.text(0.0, 1.0, let, transform=(
+                ax.transAxes + ScaledTranslation(-20 / 72, +7 / 72, fig.dpi_scale_trans)),
+                fontsize='large', va='bottom', fontfamily='sans-serif', weight='bold')
+
+    return fig, axes
+
+
+def main(layout='2col', save_fig=True, schematic='code'):
+    """
+    layout: '2col' -> setup_axes_2col (9 in wide, Fig. 1 text/line sizes), saved as elife_fig2_2col_layout.*
+            '3col' -> setup_axes_v3 (original 12 in wide layout), saved as elife_fig2.*
+    schematic: 'code' -> panels A/C drawn with draw_block_reversal_schematic (font sizes follow the style)
+               'image' -> the BioRender PNGs in elife_tables_and_figures
+    """
+    if layout == '2col':
+        fig, axes = setup_axes_2col()
+        style = STYLE_FIG1
+    else:
+        fig, axes = setup_axes_v3()
+        style = STYLE_3COL
 
     # --- Schematics (panels a and c) ---
-    add_schematics(axes, 'Low to High Block Transition.png', 'High to Low Block Transition.png')
+    if schematic == 'code':
+        # window colour matches the population-mean line of the same transition (E: red, F: navy)
+        for prefix, trans_type, win_color in [('lh', 'LowToHigh', 'darkred'), ('hl', 'HighToLow', 'navy')]:
+            draw_block_reversal_schematic(axes[f'schematic_{prefix}'], trans_type, fontsize=style['schem_fs'],
+                                          title_fontsize=style['schem_title_fs'], window_color=win_color)
+    else:
+        add_schematics(axes, 'Low to High Block Transition.png', 'High to Low Block Transition.png')
 
     # --- Example Session Traces ---
     animal_str = 'SZ036'
@@ -569,8 +786,10 @@ def main():
                                        file_format='parquet')
     # average_traces_block_reversal_example_session(zscore, pi_events, trans_type='LowToHigh', fs=40, ax=axes['trace_lh'])
     # average_traces_block_reversal_example_session(zscore, pi_events, trans_type='HighToLow', fs=40, ax=axes['trace_hl'])
-    vertical_traces_block_reversal_example(zscore, pi_events, 'LowToHigh', axes_list=axes['trace_lh'], ylim=(-1.2, 5.5))
-    vertical_traces_block_reversal_example(zscore, pi_events, 'HighToLow', axes_list=axes['trace_hl'], ylim=(-2.7, 4.0))
+    vertical_traces_block_reversal_example(zscore, pi_events, 'LowToHigh', axes_list=axes['trace_lh'], ylim=(-1.2, 5.5),
+                                           style=style)
+    vertical_traces_block_reversal_example(zscore, pi_events, 'HighToLow', axes_list=axes['trace_hl'], ylim=(-2.7, 4.0),
+                                           style=style)
 
     # --- Summary Plot ---
     animal_ids = ["SZ036", "SZ037", "SZ038", "SZ039", "SZ042", "SZ043"]
@@ -584,48 +803,54 @@ def main():
                                                     day_0='2025-06-17', hemisphere_qc=1,
                                                     file_format='parquet')
     df = pd.concat([master_df1, master_df2], ignore_index=True)
-    block_reversal_population_summary(df, transition_type='LowToHigh', axes=axes['pop_lh'])
-    block_reversal_population_summary(df, transition_type='HighToLow', axes=axes['pop_hl'])
+    block_reversal_population_summary(df, transition_type='LowToHigh', axes=axes['pop_lh'], style=style)
+    block_reversal_population_summary(df, transition_type='HighToLow', axes=axes['pop_hl'], style=style)
 
     # Add the new Block Indicator Bars
-    add_block_indicators(axes['pop_lh'], 'LowToHigh')
-    add_block_indicators(axes['pop_hl'], 'HighToLow')
+    add_block_indicators(axes['pop_lh'], 'LowToHigh', style=style)
+    add_block_indicators(axes['pop_hl'], 'HighToLow', style=style)
 
     for ax_key in ['pop_lh', 'pop_hl']:
         curr_y = axes[ax_key].get_ylim()
         axes[ax_key].set_ylim(curr_y[0], curr_y[1] * 1.1)
 
-    # --- Refinement: Remove redundant Row 0 X-labels ---
-    axes['pop_lh'].set_xlabel('')
+    if layout == '2col':
+        # each column ends in its own population panel, so both keep their x-axis label;
+        # the time axis label sits a fixed distance below the reward-time labels of the last trace
+        for prefix in ['lh', 'hl']:
+            last_ax = axes[f'trace_{prefix}'][-1]
+            last_ax.annotate('Time since Entering Context Port (s)', xy=(0.5, 0), xycoords='axes fraction',
+                             xytext=(0, -20), textcoords='offset points', ha='center', va='top')
+        out_name = 'elife_fig2_2col_layout'
+        savefig_kws = dict(dpi=300)  # no bbox_inches='tight': keeps the figure exactly 9 in wide, like Fig. 1
+    else:
+        # --- Refinement: Remove redundant Row 0 X-labels ---
+        axes['pop_lh'].set_xlabel('')
 
-    # --- Manual Labelling ---
-    # Add time labels to bottom of columns 0 and 1
-    for prefix in ['lh', 'hl']:
-        last_ax = axes[f'trace_{prefix}'][-1]
-        last_ax.text(0.5, -0.35, 'Time since Entering Context Port (s)',
-                     transform=last_ax.transAxes, ha='center', va='top', fontsize=8)
-    # last_ax_hl = axes['trace_hl'][-1]
-    # last_ax_hl.text(0.5, -0.3, 'Time since Entering Context Port (s)',
-    #                 transform=last_ax_hl.transAxes,
-    #                 ha='center', va='bottom', fontweight='normal')
+        # --- Manual Labelling ---
+        # Add time labels to bottom of columns 0 and 1
+        for prefix in ['lh', 'hl']:
+            last_ax = axes[f'trace_{prefix}'][-1]
+            last_ax.text(0.5, -0.35, 'Time since Entering Context Port (s)',
+                         transform=last_ax.transAxes, ha='center', va='top', fontsize=8)
 
-    # --- Layout Refinement ---
-    # Tighten vertical spacing since middle labels are gone
-    plt.tight_layout()
+        # --- Layout Refinement ---
+        plt.tight_layout()
+        out_name = 'elife_fig2'
+        savefig_kws = dict(dpi=300, bbox_inches='tight')
 
     # --- Save Figure ---
-    # Ensure the directory exists in your config-defined path
-    save_dir = os.path.join(config.MAIN_DATA_ROOT, config.PAPER_OUTPUT_SUBDIR)
-    os.makedirs(save_dir, exist_ok=True)
-
-    # Save at 300 DPI for high-quality printing (PNG) plus a vector PDF, matching elife_fig1
-    for ext in ['png', 'pdf']:
-        save_path = os.path.join(save_dir, f"elife_fig2.{ext}")
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
-        print(f"Composite figure successfully saved to: {save_path}")
+    if save_fig:
+        save_dir = os.path.join(config.MAIN_DATA_ROOT, config.PAPER_OUTPUT_SUBDIR)
+        os.makedirs(save_dir, exist_ok=True)
+        # 300 DPI PNG plus a vector PDF, matching elife_fig1
+        for ext in ['png', 'pdf']:
+            save_path = os.path.join(save_dir, f"{out_name}.{ext}")
+            plt.savefig(save_path, **savefig_kws)
+            print(f"Composite figure successfully saved to: {save_path}")
 
     plt.show()
 
 
 if __name__ == '__main__':
-    main()
+    main(layout='2col')
