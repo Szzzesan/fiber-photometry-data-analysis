@@ -309,11 +309,14 @@ def draw_block_reversal_schematic(ax, trans_type='LowToHigh', fontsize='small', 
 
 
 def vertical_traces_block_reversal_example(zscore, pi_events, trans_type='LowToHigh', axes_list=None, ylim=(-2.5, 4.0),
-                                           fs=40, auc_window=(1.25, 2.5), auc_alpha=0.45, style=None):
+                                           fs=40, auc_window=(1.25, 2.5), auc_alpha=0.45, style=None,
+                                           scalebar_raise=1.5):
     """
     Plots trial -1 to 3 in vertical subplots.
     auc_window: (start, end) in s; the area between the mean trace and y = 0 in this window is shaded to
                 show what the DA integral in the population panels measures. Set to None to turn off.
+    scalebar_raise: how far (z-score units) the top of the scale bar sits above the top of the Trial -1 panel;
+                    raise it if the bar still overlaps the data, lower it to bring the bar back down.
     """
     st = STYLE_3COL if style is None else style
     rel_trial_labels = [-1, 0, 1, 2, 3]  # Updated range
@@ -384,9 +387,11 @@ def vertical_traces_block_reversal_example(zscore, pi_events, trans_type='LowToH
         if i == 0:
             # 0.25s horizontal bar, 1 z-score vertical bar
             # Coordinates in data units
-            bar_x, bar_y = 2.2, ylim[1]+0
-            ax.plot([bar_x, bar_x + 0.25], [bar_y-2, bar_y-2], color='black', lw=st['scalebar_lw'])  # 0.25s
-            ax.plot([bar_x, bar_x], [bar_y, bar_y-2], color='black', lw=st['scalebar_lw'])  # 1 z-score
+            # the bar may extend above the panel into the gap below the schematic, so it is not clipped
+            bar_x, bar_y = 2.2, ylim[1] + scalebar_raise
+            ax.plot([bar_x, bar_x + 0.25], [bar_y-2, bar_y-2], color='black', lw=st['scalebar_lw'],
+                    clip_on=False)  # 0.25s
+            ax.plot([bar_x, bar_x], [bar_y, bar_y-2], color='black', lw=st['scalebar_lw'], clip_on=False)  # 2 z-score
             ax.text(bar_x + 0.12, bar_y - 2.15, "0.25 s", ha='center', va='top', fontsize=st['scalebar_fs'])
             ax.text(bar_x - 0.01, bar_y - 0.9, "2 z-score", va='center', ha='right', fontsize=st['scalebar_fs'], rotation=90)
 
@@ -499,7 +504,7 @@ def block_reversal_population_summary(df, transition_type='LowToHigh', axes=None
     if return_handle:
         axes.set_title(f"Dopamine Integrals: {transition_type} Population Summary", fontweight='bold')
     axes.set_xlabel("Trial Relative to Block Reversal")
-    axes.set_ylabel("DA Integral (Z*s)")
+    axes.set_ylabel("Area Under Curve (Z*s)")
     # axes.legend(bbox_to_anchor=(1.02, 1), loc='upper left', title="Animal")
     sns.despine()
 
