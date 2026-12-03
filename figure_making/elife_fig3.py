@@ -139,10 +139,10 @@ def figb_histology(title, ax=None):
 
 
 # ======================================================================================================================
-# C, E, G: example-session heatmaps + mean traces
+# C, E, G, I: example-session heatmaps + mean traces
 # ======================================================================================================================
 def resample_data_for_heatmap(zscore, zscore_branch, reward_df, cutoff_pre_reward=-0.5, cutoff_post_reward=2,
-                              bin_size_s=0.05, category_by='time_in_port'):
+                              bin_size_s=0.05, category_by='time_in_port', min_nri=1.0, n_groups=3):
     """
     Put the time series data on a canvas aligned to each reward in the investment port.
     Each row runs until the next reward (or port exit), whichever comes first.
@@ -153,13 +153,16 @@ def resample_data_for_heatmap(zscore, zscore_branch, reward_df, cutoff_pre_rewar
         4. heatmap matrix for directly putting into the seaborn heatmap function
     Arguments:
         category_by: 'time_in_port' (quartiles of reward time from entry) or 'block'
+        min_nri: rewards with time_in_port <= min_nri are dropped, matching data_loader.select_lmem_rewards
+        n_groups: number of equal-count groups of time_in_port (3 = tertiles, 4 = quartiles)
     """
     valid_df = reward_df[
-        reward_df['time_in_port'].notna() & (reward_df['IRI_prior'] > 1) & (reward_df['IRI_post'] >= 0.6)].copy()
+        reward_df['time_in_port'].notna() & (reward_df['time_in_port'] > min_nri)
+        & (reward_df['IRI_prior'] > 1) & (reward_df['IRI_post'] >= 0.6)].copy()
 
     if category_by == 'time_in_port':
-        qt1, qt2, qt3 = [np.round(valid_df['time_in_port'].quantile(q), 1) for q in (0.25, 0.5, 0.75)]
-        bins = [0, qt1, qt2, qt3, np.inf]
+        cuts = [np.round(valid_df['time_in_port'].quantile(q), 1) for q in np.arange(1, n_groups) / n_groups]
+        bins = [min_nri] + cuts + [np.inf]  # quantile groups of the retained rewards (all > min_nri)
         cat_labels = [f'{bins[i]}-{bins[i + 1]}' for i in range(len(bins) - 1)]
         cat_labels[-1] = f'>{bins[-2]}'
         valid_df['cat_code'] = pd.cut(valid_df['time_in_port'], bins=bins, labels=False, right=False)
@@ -169,7 +172,8 @@ def resample_data_for_heatmap(zscore, zscore_branch, reward_df, cutoff_pre_rewar
         valid_df['cat_code'] = np.nan
         valid_df.loc[valid_df['block'] == '0.4', 'cat_code'] = 0
         valid_df.loc[valid_df['block'] == '0.8', 'cat_code'] = 1
-        sorted_df = valid_df.sort_values(by=['block', 'time_in_port']).reset_index(drop=True)
+        # within each context, rows in the order the rewards happened in the session
+        sorted_df = valid_df.sort_values(by=['block', 'reward_time']).reset_index(drop=True)
     else:
         raise ValueError("category_by must be 'time_in_port' or 'block'")
 
@@ -199,24 +203,35 @@ def resample_data_for_heatmap(zscore, zscore_branch, reward_df, cutoff_pre_rewar
     return uniform_time_vector, category_codes, cat_labels, heatmap_matrix
 
 
-def resample_data_for_IRI_heatmap(zscore, zscore_branch, reward_df, cutoff_pre=-0.5, cutoff_post=2, bin_size_s=0.05):
+def resample_data_for_IRI_heatmap(zscore, zscore_branch, reward_df, cutoff_pre=-0.5, cutoff_post=2, bin_size_s=0.05,
+                                  category_by='IRI'):
     """
-    Same as resample_data_for_heatmap, but rows are sorted and split into tertiles by the interval from the prior
-    reward (IRI_prior). Ported from fig4-4_heatmap_and_summary_DA_vs_IRI.py.
+    Same as resample_data_for_heatmap, but for rows defined by the interval from the prior reward (IRI_prior).
+    Ported from fig4-4_heatmap_and_summary_DA_vs_IRI.py.
+        category_by='IRI'  : rows sorted by IRI and split into tertiles (panel G)
+        category_by='block': rows split by context (low first), in session order within each context (panel I)
     """
     valid_df = reward_df[
         reward_df['IRI_prior'].notna()
         & (reward_df['IRI_prior'] > 1)
         & (reward_df['IRI_post'] >= 0.6)].copy()
 
-    tt1 = np.round(valid_df['IRI_prior'].quantile(0.33), 2)
-    tt2 = np.round(valid_df['IRI_prior'].quantile(0.67), 2)
-    bins = [1, tt1, tt2, np.inf]
-    cat_labels = [f'{bins[i]}-{bins[i + 1]}' for i in range(len(bins) - 1)]
-    cat_labels[-1] = f'>{bins[-2]}'
-
-    valid_df['cat_code'] = pd.cut(valid_df['IRI_prior'], bins=bins, labels=False, right=False)
-    sorted_df = valid_df.sort_values(by='IRI_prior').reset_index(drop=True)
+    if category_by == 'IRI':
+        tt1 = np.round(valid_df['IRI_prior'].quantile(0.33), 2)
+        tt2 = np.round(valid_df['IRI_prior'].quantile(0.67), 2)
+        bins = [1, tt1, tt2, np.inf]
+        cat_labels = [f'{bins[i]}-{bins[i + 1]}' for i in range(len(bins) - 1)]
+        cat_labels[-1] = f'>{bins[-2]}'
+        valid_df['cat_code'] = pd.cut(valid_df['IRI_prior'], bins=bins, labels=False, right=False)
+        sorted_df = valid_df.sort_values(by='IRI_prior').reset_index(drop=True)
+    elif category_by == 'block':
+        cat_labels = ['low', 'high']
+        valid_df = valid_df[valid_df['block'].isin(['0.4', '0.8'])]
+        valid_df['cat_code'] = np.where(valid_df['block'] == '0.4', 0.0, 1.0)  # float: blank separator rows are NaN
+        # within each context, rows in the order the rewards happened in the session
+        sorted_df = valid_df.sort_values(by=['cat_code', 'reward_time']).reset_index(drop=True)
+    else:
+        raise ValueError("category_by must be 'IRI' or 'block'")
 
     original_t = zscore['time_recording'].values
     original_v = zscore[zscore_branch].values
@@ -350,7 +365,7 @@ def figc_example_session_heatmap_split_by_NRI(zscore, zscore_branch, reward_df, 
                                               axes=None):
     time_vec, cat_codes, cat_labels, heatmap_mat = resample_data_for_heatmap(
         zscore, zscore_branch, reward_df, cutoff_pre_reward=-0.5, cutoff_post_reward=2, bin_size_s=0.05,
-        category_by='time_in_port')
+        category_by='time_in_port', n_groups=3)  # tertiles
     plot_heatmap_and_mean_traces(time_vec, cat_codes, cat_labels, heatmap_mat, palette=TIME_PALETTE, split_cat=0,
                                  legend_title='Reward Time\nfrom Entry (s)', animal=animal, hemi=hemi,
                                  session_name=session, axes=axes)
@@ -375,8 +390,18 @@ def figg_example_session_heatmap_split_by_IRI(zscore, zscore_branch, reward_df, 
                                  session_name=session, axes=axes)
 
 
+def figi_example_session_heatmap_IRI_split_by_block(zscore, zscore_branch, reward_df, animal=None, hemi=None,
+                                                    session=None, axes=None):
+    """I: same rewards as G, split by context, in session order within each context (like E is to C)."""
+    time_vec, cat_codes, cat_labels, heatmap_mat = resample_data_for_IRI_heatmap(
+        zscore, zscore_branch, reward_df, cutoff_pre=-0.5, cutoff_post=2, bin_size_s=0.05, category_by='block')
+    plot_heatmap_and_mean_traces(time_vec, cat_codes, cat_labels, heatmap_mat, palette='Set2', split_cat=1,
+                                 legend_title='Context\nReward Rate', animal=animal, hemi=hemi, session_name=session,
+                                 axes=axes)
+
+
 # ======================================================================================================================
-# D, F, H: population summaries as continuous curves + quintile overlay
+# D, F, H, J: population summaries as continuous curves + quintile overlay
 # ======================================================================================================================
 def _sliding_window_curve(df, x, y='DA', unit_cols=('animal', 'session'), window_s=0.5, step_s=0.05,
                           min_units=15, x_max_quantile=0.95):
@@ -466,7 +491,7 @@ def figd_DA_vs_NRI_curve(master_df, window_s=0.5, min_units=15, axes=None):
     else:
         fig = None
         return_handle = False
-    data = master_df[master_df['IRI'] > 1]
+    data = data_loader.select_lmem_rewards(master_df)
     _plot_curve(axes, data, 'NRI', color=SUMMARY_COLOR, window_s=window_s, min_units=min_units)
     _plot_quantiles(axes, data, 'NRI')
     _set_axes_for_summary_curve(axes, 'Reward Time from Entry (s)')
@@ -474,6 +499,25 @@ def figd_DA_vs_NRI_curve(master_df, window_s=0.5, min_units=15, axes=None):
         fig.tight_layout()
         fig.show()
         return fig, axes
+
+
+def _plot_block_split_curves(axes, data, x, window_s, min_units):
+    """Low and high context curves + within-context quintiles, drawn over the x range both contexts cover."""
+    blocks = ['0.4', '0.8']
+    full_curves = [_sliding_window_curve(data[data['block'] == b], x, window_s=window_s, min_units=min_units)
+                   for b in blocks]
+    shared_range = (max(c['x'].min() for c in full_curves), min(c['x'].max() for c in full_curves))
+    for block in blocks:
+        _plot_curve(axes, data[data['block'] == block], x, color=BLOCK_PALETTE[block],
+                    label=BLOCK_LABELS[block], window_s=window_s, min_units=min_units, x_range=shared_range)
+    for block in blocks:  # after all curves, so every marker sits on top
+        _plot_quantiles(axes, data[data['block'] == block], x, color=_darken(BLOCK_PALETTE[block]),
+                        bar_color='black', edge_color='black', marker_size=STYLE['marker_size'] + 1,
+                        edge_width=0.3, x_range=shared_range)
+    axes.relim()
+    axes.autoscale_view()  # y axis fits the clipped curves
+    axes.legend(title='Context\nReward Rate', fontsize='small', title_fontsize='small', loc='lower right',
+                handlelength=1.2, labelspacing=0.25, frameon=False)
 
 
 def figf_DA_vs_NRI_block_split_curve(master_df, window_s=0.5, min_units=15, axes=None):
@@ -488,24 +532,9 @@ def figf_DA_vs_NRI_block_split_curve(master_df, window_s=0.5, min_units=15, axes
     else:
         fig = None
         return_handle = False
-    data = master_df[master_df['IRI'] > 1]
-    blocks = ['0.4', '0.8']
-    # reward-time range covered by both contexts' curves
-    full_curves = [_sliding_window_curve(data[data['block'] == b], 'NRI', window_s=window_s, min_units=min_units)
-                   for b in blocks]
-    shared_range = (max(c['x'].min() for c in full_curves), min(c['x'].max() for c in full_curves))
-    for block in blocks:
-        _plot_curve(axes, data[data['block'] == block], 'NRI', color=BLOCK_PALETTE[block],
-                    label=BLOCK_LABELS[block], window_s=window_s, min_units=min_units, x_range=shared_range)
-    for block in blocks:  # after all curves, so every marker sits on top
-        _plot_quantiles(axes, data[data['block'] == block], 'NRI', color=_darken(BLOCK_PALETTE[block]),
-                        bar_color='black', edge_color='black', marker_size=STYLE['marker_size'] + 1,
-                        edge_width=0.3, x_range=shared_range)
-    axes.relim()
-    axes.autoscale_view()  # y axis fits the clipped curves
+    data = data_loader.select_lmem_rewards(master_df)
+    _plot_block_split_curves(axes, data, 'NRI', window_s, min_units)
     _set_axes_for_summary_curve(axes, 'Reward Time from Entry (s)')
-    axes.legend(title='Context\nReward Rate', fontsize='small', title_fontsize='small', loc='lower right',
-                handlelength=1.2, labelspacing=0.25, frameon=False)
     if return_handle:
         fig.tight_layout()
         fig.show()
@@ -515,7 +544,7 @@ def figf_DA_vs_NRI_block_split_curve(master_df, window_s=0.5, min_units=15, axes
 def figh_DA_vs_IRI_curve(master_df, window_s=0.25, min_units=15, axes=None):
     """
     H: peak amplitude vs. time from the prior reward. Only rewards that follow another reward in the same visit
-    (NRI > IRI) and IRI > 1 s, matching the IRI heatmap and the LMEM.
+    and IRI > 1 s, NRI > 1 s (data_loader.select_lmem_rewards), matching the LMEM.
     """
     if axes is None:
         fig, axes = plt.subplots(1, 1, figsize=(4, 3))
@@ -523,11 +552,28 @@ def figh_DA_vs_IRI_curve(master_df, window_s=0.25, min_units=15, axes=None):
     else:
         fig = None
         return_handle = False
-    data = master_df[(master_df['IRI'] > 1) & (master_df['NRI'] > master_df['IRI'])]
+    data = data_loader.select_lmem_rewards(master_df)
     _plot_curve(axes, data, 'IRI', color=SUMMARY_COLOR, window_s=window_s, min_units=min_units)
     _plot_quantiles(axes, data, 'IRI')
+    _set_axes_for_summary_curve(axes, 'IRI (s)')  # x axis starts at 0, like D and F
+    if return_handle:
+        fig.tight_layout()
+        fig.show()
+        return fig, axes
+
+
+def figj_DA_vs_IRI_block_split_curve(master_df, window_s=0.25, min_units=15, axes=None):
+    """J: same as H, split by context; quintiles within each context, drawn over the IRI range both contexts cover
+    (J is to H as F is to D)."""
+    if axes is None:
+        fig, axes = plt.subplots(1, 1, figsize=(4, 3))
+        return_handle = True
+    else:
+        fig = None
+        return_handle = False
+    data = data_loader.select_lmem_rewards(master_df)
+    _plot_block_split_curves(axes, data, 'IRI', window_s, min_units)
     _set_axes_for_summary_curve(axes, 'IRI (s)')
-    axes.set_xlim(left=1)
     if return_handle:
         fig.tight_layout()
         fig.show()
@@ -666,31 +712,14 @@ def figf_DA_vs_NRI_block_split_box(master_df, axes=None):
 
 
 # ======================================================================================================================
-# I: LMEM coefficients
+# LMEM fit (no longer plotted in this figure; kept for reference)
 # ======================================================================================================================
 # EC50s (s) of the selected model (NRI Emax + IRI Emax | session_RE) in lmem_best_model_parameters.csv.
 # Profile-likelihood 95% CIs: NRI 7.08-60.2 s, IRI 0.22-1.81 s.
 LMEM_EC50 = {'NRI': 20.0, 'IRI': 0.425}
 
-LMEM_NAME_MAP = {
-    "C(block, Treatment('0.8'))[T.0.4]": 'context',
-    'emaxNRI_c': 'time',
-    'emaxIRI_c': 'IRI',
-    "C(side_relative, Treatment('ipsi'))[T.contra]": 'side',
-    "emaxNRI_c:C(side_relative, Treatment('ipsi'))[T.contra]": 'time * side',
-    'emaxNRI_c:emaxIRI_c': 'time * IRI',
-    "emaxNRI_c:C(block, Treatment('0.8'))[T.0.4]": 'time * context',
-    "emaxIRI_c:C(block, Treatment('0.8'))[T.0.4]": 'IRI * context',
-    "emaxIRI_c:C(side_relative, Treatment('ipsi'))[T.contra]": 'IRI * side',
-    "C(block, Treatment('0.8'))[T.0.4]:C(side_relative, Treatment('ipsi'))[T.contra]": 'context * side',
-}
-# Terms shown in the figure (top to bottom). The side terms stay in the model as nuisance regressors but are not shown.
-LMEM_MAIN_TERMS = ['time', 'context', 'IRI']  # panel I
-LMEM_INTERACTION_TERMS = ['time * IRI', 'time * context', 'IRI * context']  # panel J
-
-
 def fit_DA_LMEM(master_df):
-    df = master_df[(master_df['IRI'] > 1) & (master_df['NRI'] > master_df['IRI'])].copy()
+    df = data_loader.select_lmem_rewards(master_df, verbose=True, label='DA LMEM')
     df['animal_hemisphere'] = df['animal'].astype(str) + '_' + df['hemisphere'].astype(str)
     # Emax terms (lowest OFV/AIC in lmem_predictor_transform_comparison.py): emaxX = X / (EC50_X + X), with the EC50s
     # fixed at their profile-likelihood estimates from that comparison (LMEM_EC50). The fixed-effect coefficient of
@@ -713,107 +742,34 @@ def fit_DA_LMEM(master_df):
     return model_results
 
 
-def figij_LMEM_coefficients(master_df, model_results=None, orientation='vertical', axes=None):
-    """I: main effects, J: interactions, from one model fit. axes = [ax_I, ax_J]."""
-    if model_results is None:
-        model_results = fit_DA_LMEM(master_df)
-    if axes is None:
-        axes = [None, None]
-    figi_LMEM_coefficients(master_df, model_results, terms=LMEM_MAIN_TERMS, title='Main Effects',
-                           orientation=orientation, axes=axes[0])
-    figi_LMEM_coefficients(master_df, model_results, terms=LMEM_INTERACTION_TERMS, title='Interactions',
-                           orientation=orientation, axes=axes[1])
-    return model_results
-
-
-def figi_LMEM_coefficients(master_df, model_results=None, terms=LMEM_MAIN_TERMS + LMEM_INTERACTION_TERMS,
-                           title='Coefficient (95% CI)', orientation='vertical', axes=None):
-    """
-    Coefficient plot (estimate +/- 95% CI) of the regressors in `terms`.
-    orientation: 'vertical'   -> regressors listed top to bottom (panels on the right of rows 2-4)
-                 'horizontal' -> regressors listed left to right (panels in a bottom row)
-    """
-    if axes is None:
-        fig, axes = plt.subplots(1, 1, figsize=(3, 6) if orientation == 'vertical' else (8, 2.5))
-        return_handle = True
-    else:
-        fig = None
-        return_handle = False
-    if model_results is None:
-        model_results = fit_DA_LMEM(master_df)
-
-    conf = model_results.conf_int()
-    conf.columns = ['lower', 'upper']
-    conf['estimate'] = model_results.params
-    conf = conf.rename(index=LMEM_NAME_MAP)
-    conf = conf.reindex([name for name in terms if name in conf.index])
-
-    pos = np.arange(len(conf))
-    err = [conf['estimate'] - conf['lower'], conf['upper'] - conf['estimate']]
-    errorbar_kws = dict(fmt='o', color='black', capsize=STYLE['capsize'], linewidth=STYLE['lw'], linestyle='None',
-                        markersize=STYLE['marker_size'], ecolor='red')
-    if orientation == 'vertical':
-        axes.errorbar(x=conf['estimate'], y=pos, xerr=err, **errorbar_kws)
-        axes.axvline(x=0, color='grey', linestyle='--')
-        axes.set_yticks(pos, conf.index)
-        axes.set_ylim(len(conf) - 0.5, -0.5)  # first term on top
-        axes.set_xlabel('Coefficient (95% CI)')
-    elif orientation == 'horizontal':
-        axes.errorbar(x=pos, y=conf['estimate'], yerr=err, **errorbar_kws)
-        axes.axhline(y=0, color='grey', linestyle='--')
-        axes.set_xticks(pos, conf.index)
-        axes.set_xlim(-0.5, len(conf) - 0.5)
-        axes.set_ylabel('Coefficient\n(95% CI)')
-    else:
-        raise ValueError("orientation must be 'vertical' or 'horizontal'")
-    axes.set_title(title, fontsize='medium')
-    axes.spines['right'].set_visible(False)
-    axes.spines['top'].set_visible(False)
-
-    if return_handle:
-        fig.tight_layout()
-        fig.show()
-        return fig, axes
-
-
 # ======================================================================================================================
 # layout
 # ======================================================================================================================
-def setup_axes_v4(fig_width=9, lmem_position='right'):
+def setup_axes_v4(fig_width=9):
     """
     Same approach as elife_fig2.setup_axes_2col: every size is in inches and the figure height is their sum,
     so text and lines keep their physical size (pt) and match Fig. 1 / Fig. 2 when pasted at the same scale.
-    lmem_position='right':
         Row 1: A example trial | legend | B histology
-        Row 2: C heatmap (reward time from entry) + mean traces | D DA vs. time from entry       | I LMEM main effects
-        Row 3: E heatmap (context)                + mean traces | F DA vs. time from entry, by context |
-        Row 4: G heatmap (time from prior reward) + mean traces | H DA vs. time from prior reward  | J LMEM interactions
-    lmem_position='bottom': rows 2-4 widen to the full figure width, and I and J sit side by side in row 5
-    (regressors along x).
+        Row 2: C heatmap (reward time from entry) + mean traces | D DA vs. time from entry
+        Row 3: E heatmap (context)                + mean traces | F DA vs. time from entry, by context
+        Row 4: G heatmap (time from prior reward) + mean traces | H DA vs. time from prior reward
+        Row 5: I heatmap (IRI rows, by context)   + mean traces | J DA vs. time from prior reward, by context
     Returns (fig, axes) where axes is a dict; C/E/G are lists [category bar, heatmap, colorbar, mean traces].
     """
-    if lmem_position not in ('right', 'bottom'):
-        raise ValueError("lmem_position must be 'right' or 'bottom'")
     # --- horizontal (in), left to right ---
     left = 0.35  # room for the C/E/G letters
-    bar_w, bar_gap, heat_w, cbar_gap, cbar_w = 0.08, 0.03, 1.30, 0.04, 0.08
+    bar_w, bar_gap, heat_w, cbar_gap, cbar_w = 0.08, 0.03, 1.65, 0.04, 0.08
     cbar_to_mean = 1.0  # colorbar ticks + label, then the mean-trace y ticks + label
-    mean_w = 1.30
+    mean_w = 1.65
     mean_to_summary = 0.60  # summary y ticks + label
-    summary_w = 1.55
-    summary_to_lmem = 1.10  # LMEM regressor names
     right = 0.12
-    if lmem_position == 'bottom':
-        # no LMEM column: share its width (~2.5 in) between the heatmaps, mean traces and summaries
-        heat_w, mean_w, summary_w, summary_to_lmem = 1.65, 1.65, 2.8, 0
-    lmem_w = fig_width - (left + bar_w + bar_gap + heat_w + cbar_gap + cbar_w + cbar_to_mean + mean_w +
-                          mean_to_summary + summary_w + summary_to_lmem + right)
+    summary_w = fig_width - (left + bar_w + bar_gap + heat_w + cbar_gap + cbar_w + cbar_to_mean + mean_w +
+                             mean_to_summary + right)  # rest of the width (~2.8 in)
     x_bar = left
     x_heat = x_bar + bar_w + bar_gap
     x_cbar = x_heat + heat_w + cbar_gap
     x_mean = x_cbar + cbar_w + cbar_to_mean
     x_summary = x_mean + mean_w + mean_to_summary
-    x_lmem = x_summary + summary_w + summary_to_lmem
 
     # --- vertical (in), top to bottom ---
     top = 0.30  # room for the A/B letters
@@ -822,10 +778,8 @@ def setup_axes_v4(fig_width=9, lmem_position='right'):
     row_h = 1.85
     gap_rows = 0.80  # x tick labels + x-axis label + next letters
     bottom = 0.55
-    lmem_row_h = 1.6 if lmem_position == 'bottom' else 0
-    fig_height = top + row1_h + gap_after_row1 + 3 * row_h + 2 * gap_rows + bottom
-    if lmem_position == 'bottom':
-        fig_height += gap_rows + lmem_row_h
+    n_data_rows = 4
+    fig_height = top + row1_h + gap_after_row1 + n_data_rows * row_h + (n_data_rows - 1) * gap_rows + bottom
 
     fig = plt.figure(figsize=(fig_width, fig_height), dpi=300)
 
@@ -843,33 +797,17 @@ def setup_axes_v4(fig_width=9, lmem_position='right'):
     axes['A_legend'] = _add(x_legend, top, legend_w, row1_h)
     axes['B'] = _add(x_hist, top - 0.1, fig_width - x_hist - right, row1_h + 0.1)
 
-    y_rows = [top + row1_h + gap_after_row1 + i * (row_h + gap_rows) for i in range(3)]
-    for (heat_key, summary_key), y in zip([('C', 'D'), ('E', 'F'), ('G', 'H')], y_rows):
+    y_rows = [top + row1_h + gap_after_row1 + i * (row_h + gap_rows) for i in range(n_data_rows)]
+    for (heat_key, summary_key), y in zip([('C', 'D'), ('E', 'F'), ('G', 'H'), ('I', 'J')], y_rows):
         axes[heat_key] = [_add(x_bar, y, bar_w, row_h), _add(x_heat, y, heat_w, row_h),
                           _add(x_cbar, y, cbar_w, row_h), _add(x_mean, y, mean_w, row_h)]
         axes[summary_key] = _add(x_summary, y, summary_w, row_h)
-    if lmem_position == 'right':
-        # I (main effects) above J (interactions), together spanning rows 2-4
-        total_h = y_rows[2] + row_h - y_rows[0]
-        ij_gap = 0.8  # J's title + I's x-axis label
-        panel_h = (total_h - ij_gap) / 2
-        axes['I'] = _add(x_lmem, y_rows[0], lmem_w, panel_h)
-        axes['J'] = _add(x_lmem, y_rows[0] + panel_h + ij_gap, lmem_w, panel_h)
-    else:
-        lmem_left = 1.0  # y tick labels + two-line y-axis label
-        # I (main effects) and J (interactions) side by side in their own row
-        ij_gap = 1.0  # J's y tick labels + y-axis label
-        panel_w = (fig_width - lmem_left - right - ij_gap) / 2
-        y_lmem = y_rows[2] + row_h + gap_rows
-        axes['I'] = _add(lmem_left, y_lmem, panel_w, lmem_row_h)
-        axes['J'] = _add(lmem_left + panel_w + ij_gap, y_lmem, panel_w, lmem_row_h)
-
     # lettering: same size / offset as elife_fig1 and elife_fig2
     letter_axes = [('A', axes['A']), ('B', axes['B']), ('C', axes['C'][0]), ('D', axes['D']),
-                   ('E', axes['E'][0]), ('F', axes['F']), ('G', axes['G'][0]), ('H', axes['H']), ('I', axes['I']), ('J', axes['J'])]
+                   ('E', axes['E'][0]), ('F', axes['F']), ('G', axes['G'][0]), ('H', axes['H']),
+                   ('I', axes['I'][0]), ('J', axes['J'])]
     for letter, ax in letter_axes:
-        i_offset = -75 if lmem_position == 'right' else -50
-        x_offset = {'C': -12, 'E': -12, 'G': -12, 'I': i_offset, 'J': i_offset}.get(letter, -20)  # C/E/G: no y-axis on the bar
+        x_offset = {'C': -12, 'E': -12, 'G': -12, 'I': -12}.get(letter, -20)  # C/E/G/I: no y-axis on the bar
         ax.text(0.0, 1.0, letter, transform=(
                 ax.transAxes + ScaledTranslation(x_offset / 72, +7 / 72, fig.dpi_scale_trans)),
                 fontsize='large', va='bottom', fontfamily='sans-serif', weight='bold')
@@ -882,33 +820,40 @@ def draw_vertical_lines(ax, x_npy, ymin=0, ymax=1, color='r', alpha=1, linestyle
         ax.axvline(x_value, ymin=ymin, ymax=ymax, color=color, linestyle=linestyle, linewidth=linewidth)
 
 
-def _share_ylim(axes_list):
+def _share_ylim(axes_list, tick_step=None):
+    """Same y range on every axes; with tick_step, the range is widened to multiples of it and ticked every step."""
     lims = np.array([ax.get_ylim() for ax in axes_list])
+    lo, hi = lims[:, 0].min(), lims[:, 1].max()
+    if tick_step is not None:
+        lo, hi = np.floor(lo / tick_step) * tick_step, np.ceil(hi / tick_step) * tick_step
     for ax in axes_list:
-        ax.set_ylim(lims[:, 0].min(), lims[:, 1].max())
+        ax.set_ylim(lo, hi)
+        if tick_step is not None:
+            ax.yaxis.set_major_locator(mticker.MultipleLocator(tick_step))
 
 
 # ======================================================================================================================
-def main(summary_style='curve', lmem_position='right', save_fig=True):
+def main(summary_style='curve', save_fig=True):
     """
     summary_style: 'curve' -> D/F as continuous curves with quintile overlays (default)
                    'box'   -> D/F as the earlier box + swarm plots of NRI bins
-    lmem_position: 'right'  -> I as a tall panel to the right of rows 2-4 (default)
-                   'bottom' -> I as a wide panel in its own bottom row
     """
     # --- example data ---
     # A: example trial (SZ036 '2024-01-08T13_52', trial 32)
     zscore_example_trial = data_loader.load_session_dataframe('SZ036', 'zscore', session_long_name='2024-01-08T13_52')
     trial_df = data_loader.load_session_dataframe('SZ036', 'trial_df', session_long_name='2024-01-08T13_52')
     # C: NRI heatmap
-    zscore_figc = data_loader.load_session_dataframe('SZ036', 'zscore', session_long_name='2023-12-30T19_57')
-    reward_df_figc = data_loader.load_session_dataframe('SZ036', 'expreward_df', session_long_name='2023-12-30T19_57')
+    zscore_figc = data_loader.load_session_dataframe('SZ042', 'zscore', session_long_name='2023-12-18T15_47')
+    reward_df_figc = data_loader.load_session_dataframe('SZ042', 'expreward_df', session_long_name='2023-12-18T15_47')
     # E: block heatmap
     zscore_fige = data_loader.load_session_dataframe('SZ042', 'zscore', session_long_name='2023-12-11T21_06')
     reward_df_fige = data_loader.load_session_dataframe('SZ042', 'expreward_df', session_long_name='2023-12-11T21_06')
     # G: IRI heatmap (other candidates are listed in fig4-4_heatmap_and_summary_DA_vs_IRI.py)
     zscore_figg = data_loader.load_session_dataframe('SZ036', 'zscore', session_long_name='2024-01-05T16_35')
     reward_df_figg = data_loader.load_session_dataframe('SZ036', 'expreward_df', session_long_name='2024-01-05T16_35')
+    # I: IRI heatmap split by context (same session as G)
+    zscore_figi = data_loader.load_session_dataframe('SZ036', 'zscore', session_long_name='2023-12-30T19_57')
+    reward_df_figi = data_loader.load_session_dataframe('SZ036', 'expreward_df', session_long_name='2023-12-30T19_57')
 
     # --- population data ---
     master_df1 = data_loader.load_dataframes_for_animal_summary(["SZ036", "SZ037", "SZ038", "SZ039", "SZ042", "SZ043"],
@@ -918,7 +863,7 @@ def main(summary_style='curve', lmem_position='right', save_fig=True):
     master_DA_features_df = pd.concat([master_df1, master_df2], ignore_index=True)
 
     # --- plotting ---
-    fig, axes = setup_axes_v4(lmem_position=lmem_position)
+    fig, axes = setup_axes_v4()
 
     tic = time.time()
     figa_example_trial_1d_traces(zscore_example_trial, trial_df, example_trial_id=32, ax=axes['A'])
@@ -927,6 +872,7 @@ def main(summary_style='curve', lmem_position='right', save_fig=True):
     figc_example_session_heatmap_split_by_NRI(zscore_figc, 'green_left', reward_df_figc, axes=axes['C'])
     fige_example_session_heatmap_split_by_block(zscore_fige, 'green_left', reward_df_fige, axes=axes['E'])
     figg_example_session_heatmap_split_by_IRI(zscore_figg, 'green_left', reward_df_figg, axes=axes['G'])
+    figi_example_session_heatmap_IRI_split_by_block(zscore_figi, 'green_right', reward_df_figi, axes=axes['I'])
     print(f'example panels took {time.time() - tic:.2f} seconds')
 
     tic = time.time()
@@ -934,25 +880,22 @@ def main(summary_style='curve', lmem_position='right', save_fig=True):
         figd_DA_vs_NRI_curve(master_DA_features_df, axes=axes['D'])
         figf_DA_vs_NRI_block_split_curve(master_DA_features_df, axes=axes['F'])
         figh_DA_vs_IRI_curve(master_DA_features_df, axes=axes['H'])
-        _share_ylim([axes['D'], axes['H']])  # F keeps its own y range, fitted to the reward times shared by both contexts
+        figj_DA_vs_IRI_block_split_curve(master_DA_features_df, axes=axes['J'])
+        _share_ylim([axes['D'], axes['F'], axes['H'], axes['J']], tick_step=0.5)
     elif summary_style == 'box':
         figd_DA_vs_NRI_box(master_DA_features_df, axes=axes['D'])
         figf_DA_vs_NRI_block_split_box(master_DA_features_df, axes=axes['F'])
         figh_DA_vs_IRI_curve(master_DA_features_df, axes=axes['H'])
-        _share_ylim([axes['D'], axes['F']])
+        figj_DA_vs_IRI_block_split_curve(master_DA_features_df, axes=axes['J'])
+        _share_ylim([axes['D'], axes['F'], axes['H'], axes['J']], tick_step=0.5)
     else:
         raise ValueError("summary_style must be 'curve' or 'box'")
     print(f'summary panels took {time.time() - tic:.2f} seconds')
 
-    tic = time.time()
-    figij_LMEM_coefficients(master_DA_features_df, axes=[axes['I'], axes['J']],
-                            orientation='vertical' if lmem_position == 'right' else 'horizontal')
-    print(f'LMEM took {time.time() - tic:.2f} seconds')
-
     if save_fig:
         save_dir = os.path.join(config.MAIN_DATA_ROOT, config.PAPER_OUTPUT_SUBDIR)
         os.makedirs(save_dir, exist_ok=True)
-        suffix = ('' if summary_style == 'curve' else '_box') + ('' if lmem_position == 'right' else '_lmem_bottom')
+        suffix = '' if summary_style == 'curve' else '_box'
         for ext in ['png', 'pdf']:
             save_path = os.path.join(save_dir, f'elife_fig3{suffix}.{ext}')
             fig.savefig(save_path, dpi=300)  # no bbox_inches='tight': keeps the figure exactly 9 in wide
@@ -961,4 +904,4 @@ def main(summary_style='curve', lmem_position='right', save_fig=True):
 
 
 if __name__ == '__main__':
-    main(summary_style='curve', lmem_position='bottom', save_fig=True)
+    main(summary_style='curve', save_fig=True)
