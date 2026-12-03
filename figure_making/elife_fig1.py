@@ -8,8 +8,10 @@ Panel layout mirrors Figure 1 of Sutlief et al. (eLife RP111930), which uses the
     D  survival vs. time from previous reward (censored at next reward), split by context block
     E  discrete hazard vs. time from previous reward, split by context block
     F  discrete hazard vs. time from previous reward, split by time of that reward from entry
-    G  whitened linear-SVM coefficients (time from reward, time from entry, context)
-    H  MVT optimality (global reward rate per block; optimal exit times)
+    G  box plot of patch exit time from entry, low vs. high context (all valid rewarded trials)
+    H  box plot of patch exit time from the final reward, low vs. high context
+    I  whitened linear-SVM coefficients (time from reward, time from entry, context)
+    (figh_mvt_optimality -- global reward rate per block / optimal exit times -- is kept but not in the layout)
 
 Data extraction is reused from the analysis scripts so there is one source of truth:
     exploratory_data_analysis/hazard_analysis.py -> extract_survival_data
@@ -383,7 +385,74 @@ def figf_hazard_from_reward_by_entry_time(reward_df, bins=(0, 3, 6, 9, 12), min_
     return out
 
 
-def figg_svm_coefficients(svm_df, axes=None):
+def plot_exit_time_box(trial_df, value_col, title, stats_level='animal', axes=None):
+    """
+    Box plot of patch exit time per trial, low vs. high context (as in the reference Figure 1b/d).
+    stats_level: 'animal' -> paired t-test on per-animal medians (one value per animal per block);
+                 'trial'  -> Welch t-test pooling all trials (the reference figure's approach).
+    Both are printed; the one chosen is drawn on the plot.
+    """
+    if axes is None:
+        fig, axes = plt.subplots(1, 1, figsize=(2.5, 3))
+        return_handle = True
+    else:
+        fig = None
+        return_handle = False
+
+    if value_col not in trial_df.columns:
+        raise KeyError(f"'{value_col}' is not in trial_df -- rerun main(recompute=True) to rebuild the cached table")
+    df = trial_df[['animal', 'context', value_col]].dropna().copy()
+    df['block'] = np.where(np.isclose(df['context'], 0.4), 'Low',
+                           np.where(np.isclose(df['context'], 0.8), 'High', None))
+    df = df[df['block'].notna()]
+
+    sns.boxplot(data=df, x='block', y=value_col, order=BLOCK_LABELS, hue='block', hue_order=BLOCK_LABELS,
+                palette=BLOCK_COLORS, width=0.6, showfliers=False, linewidth=1, legend=False, ax=axes)
+
+    # --- statistics ---
+    low, high = df.loc[df['block'] == 'Low', value_col], df.loc[df['block'] == 'High', value_col]
+    t_trial, p_trial = stats.ttest_ind(low, high, equal_var=False)
+    per_animal = df.groupby(['animal', 'block'])[value_col].median().unstack().dropna()
+    t_animal, p_animal = stats.ttest_rel(per_animal['Low'], per_animal['High'])
+    print(f'--- {title} ({value_col}) ---')
+    print(f'trials: low n = {len(low)}, median = {low.median():.2f} s; '
+          f'high n = {len(high)}, median = {high.median():.2f} s')
+    print(f'Welch t-test, trial level: t = {t_trial:.2f}, p = {p_trial:.3e}')
+    print(f'paired t-test on per-animal medians (n = {len(per_animal)} animals): '
+          f't = {t_animal:.2f}, p = {p_animal:.3e}')
+    p_show = p_animal if stats_level == 'animal' else p_trial
+
+    # bracket just above the taller upper whisker (Q3 + 1.5 IQR, capped at the data)
+    def _upper_whisker(x):
+        q1, q3 = np.percentile(x, [25, 75])
+        return x[x <= q3 + 1.5 * (q3 - q1)].max()
+    y_top = max(_upper_whisker(low.values), _upper_whisker(high.values))
+    h = 0.03 * y_top
+    _draw_bracket(axes, 0, 1, y_top + h, h, _p_to_stars(p_show))
+    axes.set_ylim(-0.05 * y_top, (y_top + 2 * h) * 1.12)
+
+    axes.set_title(title, fontsize='medium')
+    axes.set_xlabel('Context')
+    axes.set_ylabel('Patch Exit Time (s)')
+    axes.spines['top'].set_visible(False)
+    axes.spines['right'].set_visible(False)
+
+    if return_handle:
+        fig.tight_layout()
+        fig.show()
+        return fig, axes
+
+
+def figg_exit_time_from_entry(trial_df, stats_level='animal', axes=None):
+    return plot_exit_time_box(trial_df, 'time_from_entry', 'From Entry', stats_level=stats_level, axes=axes)
+
+
+def figh_exit_time_from_final_reward(trial_df, stats_level='animal', axes=None):
+    return plot_exit_time_box(trial_df, 'time_from_final_rew', 'From Final Reward', stats_level=stats_level,
+                              axes=axes)
+
+
+def figi_svm_coefficients(svm_df, axes=None):
     if axes is None:
         fig, axes = plt.subplots(1, 1, figsize=(4, 3))
         return_handle = True
@@ -476,10 +545,10 @@ def setup_axes_v1():
     row_1 = [1]  # A schematic
     row_2 = [1, 2]  # B survival from entry, C hazard from entry
     row_3 = [1, 1, 1]  # D survival from reward, E hazard by block, F hazard by entry time
-    row_4 = [1, 1]  # G SVM coefficients, H MVT optimality
+    row_4 = [1, 1, 1.8]  # G exit time from entry, H exit time from final reward, I SVM coefficients
     row_2_margins = [10]
     row_3_margins = [10, 6]
-    row_4_margins = [14]
+    row_4_margins = [10, 12]
 
     # vertical splits (relative heights) and the margins between figure rows
     col_1 = [4, 2.5, 2.5, 3]
@@ -508,12 +577,13 @@ def setup_axes_v1():
         fig.add_subplot(gs[c1[4]:c1[5], r3[2]:r3[3]]),  # E hazard vs. time from reward, by block
         fig.add_subplot(gs[c1[4]:c1[5], r3[4]:r3[5]]),  # F hazard vs. time from reward, by entry time
 
-        fig.add_subplot(gs[c1[6]:c1[7], r4[0]:r4[1]]),  # G SVM coefficients
-        fig.add_subplot(gs[c1[6]:c1[7], r4[2]:r4[3]]),  # H MVT optimality
+        fig.add_subplot(gs[c1[6]:c1[7], r4[0]:r4[1]]),  # G exit time from entry
+        fig.add_subplot(gs[c1[6]:c1[7], r4[2]:r4[3]]),  # H exit time from final reward
+        fig.add_subplot(gs[c1[6]:c1[7], r4[4]:r4[5]]),  # I SVM coefficients
     ]
 
     lettering = 'ABCDEFGHIJKLMN'
-    axes_to_letter = [0, 1, 2, 3, 4, 5, 6, 7]
+    axes_to_letter = [0, 1, 2, 3, 4, 5, 6, 7, 8]
     for i, ax in enumerate(axes_to_letter):
         axes[ax].text(
             0.0, 1.0, lettering[i], transform=(
@@ -531,7 +601,7 @@ def setup_axes_v2():
     after plotting by match_time_scale(), so equal lengths on the x-axis mean equal time.
     Axes are returned in the same order as setup_axes_v1 (i.e. by plotting function), so main()
     works with either layout:
-        [A, surv. from entry, hazard from entry, surv. from reward, hazard by block, hazard by entry, G, H]
+        [A, surv. from entry, hazard from entry, surv. from reward, hazard by block, hazard by entry, G, H, I]
     """
     fig_size = (9, 12)  # (width, height) in inches
     rows, cols = fig_size[1] * 10, fig_size[0] * 10
@@ -539,10 +609,10 @@ def setup_axes_v2():
     # starting widths ~ the x range in seconds; refined in match_time_scale()
     row_2 = [20, 10]  # B survival from entry, C survival from reward
     row_3 = [20, 10, 10]  # D hazard from entry, E hazard by block, F hazard by entry time
-    row_4 = [1, 1]  # G SVM coefficients, H MVT optimality
+    row_4 = [1, 1, 1.8]  # G exit time from entry, H exit time from final reward, I SVM coefficients
     row_2_margins = [10]
     row_3_margins = [10, 6]
-    row_4_margins = [14]
+    row_4_margins = [10, 12]
 
     col_1 = [4, 2.5, 2.5, 3]
     col_1_margins = [9, 11, 11]
@@ -566,11 +636,12 @@ def setup_axes_v2():
     ax_d = fig.add_subplot(gs[c1[4]:c1[5], r3[0]:r3[1]])  # D hazard vs. time from entry
     ax_e = fig.add_subplot(gs[c1[4]:c1[5], r3[2]:r3[3]])  # E hazard vs. time from reward, by block
     ax_f = fig.add_subplot(gs[c1[4]:c1[5], r3[4]:r3[5]])  # F hazard vs. time from reward, by entry time
-    ax_g = fig.add_subplot(gs[c1[6]:c1[7], r4[0]:r4[1]])  # G SVM coefficients
-    ax_h = fig.add_subplot(gs[c1[6]:c1[7], r4[2]:r4[3]])  # H MVT optimality
+    ax_g = fig.add_subplot(gs[c1[6]:c1[7], r4[0]:r4[1]])  # G exit time from entry
+    ax_h = fig.add_subplot(gs[c1[6]:c1[7], r4[2]:r4[3]])  # H exit time from final reward
+    ax_i = fig.add_subplot(gs[c1[6]:c1[7], r4[4]:r4[5]])  # I SVM coefficients
 
     lettering = 'ABCDEFGHIJKLMN'
-    for i, ax in enumerate([ax_a, ax_b, ax_c, ax_d, ax_e, ax_f, ax_g, ax_h]):
+    for i, ax in enumerate([ax_a, ax_b, ax_c, ax_d, ax_e, ax_f, ax_g, ax_h, ax_i]):
         ax.text(
             0.0, 1.0, lettering[i], transform=(
                     ax.transAxes + ScaledTranslation(-20 / 72, +7 / 72, fig.dpi_scale_trans)),
@@ -578,7 +649,7 @@ def setup_axes_v2():
     fig.subplots_adjust(left=0.10, right=0.98, top=0.97, bottom=0.05)
 
     # same order as setup_axes_v1 so the plotting calls in main() don't change
-    axes = np.array([ax_a, ax_b, ax_d, ax_c, ax_e, ax_f, ax_g, ax_h])
+    axes = np.array([ax_a, ax_b, ax_d, ax_c, ax_e, ax_f, ax_g, ax_h, ax_i])
     time_scaled_rows = [[ax_b, ax_c], [ax_d, ax_e, ax_f]]
     return axes, time_scaled_rows
 
@@ -679,8 +750,9 @@ def main(recompute=False, save_fig=False, layout='v2'):
     figd_survival_from_reward(reward_df, axes=axes[3])
     fige_hazard_from_reward_by_block(reward_df, min_at_risk=30, axes=axes[4])
     figf_hazard_from_reward_by_entry_time(reward_df, min_at_risk=30, axes=axes[5])
-    figg_svm_coefficients(svm_df, axes=axes[6])
-    figh_mvt_optimality(axes=axes[7])
+    figg_exit_time_from_entry(trial_df, axes=axes[6])
+    figh_exit_time_from_final_reward(trial_df, axes=axes[7])
+    figi_svm_coefficients(svm_df, axes=axes[8])
 
     # E and F share a y-axis so the hazard curves are directly comparable
     y_max = max(axes[4].get_ylim()[1], axes[5].get_ylim()[1])
